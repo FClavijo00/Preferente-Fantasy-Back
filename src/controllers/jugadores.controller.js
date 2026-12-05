@@ -311,8 +311,10 @@ const getEstadisticasJugador = async (req, res) => {
                       WHERE g.partido_id = p.id AND g.jugador_id = $1 AND g.tipo = 'PROPIA')::INT AS en_propia,
                     (SELECT COUNT(*) FROM tarjetas t
                       WHERE t.partido_id = p.id AND t.jugador_id = $1 AND t.tipo = 'AMARILLA')::INT AS amarillas,
-                    (SELECT COUNT(*) FROM tarjetas t
-                      WHERE t.partido_id = p.id AND t.jugador_id = $1 AND t.tipo IN ('ROJA', 'DOBLE AMARILLA'))::INT AS rojas
+                    -- Una expulsión por partido como mucho: las actas antiguas guardaban la doble amarilla
+                    -- como DOBLE AMARILLA + ROJA, y contarlas por separado daba dos rojas
+                    (EXISTS (SELECT 1 FROM tarjetas t
+                      WHERE t.partido_id = p.id AND t.jugador_id = $1 AND t.tipo IN ('ROJA', 'DOBLE AMARILLA')))::INT AS rojas
                FROM puntos_jugadores_jornada pjj
                JOIN jornadas jor ON jor.id = pjj.jornada_id
                JOIN partidos p ON p.id = pjj.partido_id

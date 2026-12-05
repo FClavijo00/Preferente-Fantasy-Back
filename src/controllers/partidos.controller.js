@@ -323,10 +323,21 @@ const cerrarActaPartido = async (req, res) => {
             suplentes_local,
             titulares_visitante,
             suplentes_visitante,
-            tarjetas,
+            tarjetas: tarjetasRecibidas,
             goles,
             jugador_destacado_id,
         } = req.body;
+
+        // Una expulsión por doble amarilla ya es la roja: si además llega una ROJA del mismo
+        // jugador, sobra (las actas antiguas la guardaban y contaba como dos expulsiones)
+        const expulsadosPorDoble = new Set(
+            (tarjetasRecibidas || [])
+                .filter((t) => t.tipo === "DOBLE AMARILLA")
+                .map((t) => t.jugador_id),
+        );
+        const tarjetas = (tarjetasRecibidas || []).filter(
+            (t) => !(t.tipo === "ROJA" && expulsadosPorDoble.has(t.jugador_id)),
+        );
 
         // Minuto de cada evento: entero 0-130 o null (opcional, para el acta pública)
         const minutoValido = (m) =>
