@@ -314,7 +314,10 @@ const getEstadisticasJugador = async (req, res) => {
                     -- Una expulsión por partido como mucho: las actas antiguas guardaban la doble amarilla
                     -- como DOBLE AMARILLA + ROJA, y contarlas por separado daba dos rojas
                     (EXISTS (SELECT 1 FROM tarjetas t
-                      WHERE t.partido_id = p.id AND t.jugador_id = $1 AND t.tipo IN ('ROJA', 'DOBLE AMARILLA')))::INT AS rojas
+                      WHERE t.partido_id = p.id AND t.jugador_id = $1 AND t.tipo IN ('ROJA', 'DOBLE AMARILLA')))::INT AS rojas,
+                    -- Si la expulsión fue por doble amarilla (el front la dibuja amarilla + roja superpuestas)
+                    EXISTS (SELECT 1 FROM tarjetas t
+                      WHERE t.partido_id = p.id AND t.jugador_id = $1 AND t.tipo = 'DOBLE AMARILLA') AS doble_amarilla
                FROM puntos_jugadores_jornada pjj
                JOIN jornadas jor ON jor.id = pjj.jornada_id
                JOIN partidos p ON p.id = pjj.partido_id
@@ -367,6 +370,7 @@ const getEstadisticasJugador = async (req, res) => {
                     en_propia: p.en_propia,
                     amarillas: p.amarillas,
                     rojas: p.rojas,
+                    doble_amarilla: p.doble_amarilla,
                     destacado: p.destacado,
                 };
             }),
