@@ -97,7 +97,9 @@ const getJornadaPublica = async (req, res) => {
         const { rows: puntuados } = await pool.query(
             `SELECT j.id, j.nombre, j.apellidos, j.apodo, j.posicion,
                     e.nombre AS equipo, e.escudo_url, pjj.puntos_totales AS puntos,
-                    COALESCE(jsonb_array_length(pjj.desglose_json::jsonb -> 'goles'), 0)::INT AS goles
+                    -- Goles de la tabla goles (los "en propia" no cuentan como goles del jugador)
+                    (SELECT COUNT(*) FROM goles g
+                      WHERE g.partido_id = pjj.partido_id AND g.jugador_id = j.id AND g.tipo <> 'PROPIA')::INT AS goles
                FROM puntos_jugadores_jornada pjj
                JOIN jugadores j ON j.id = pjj.jugador_id
                LEFT JOIN partido_jugadores pj ON pj.jugador_id = j.id AND pj.partido_id = pjj.partido_id
@@ -113,7 +115,9 @@ const getJornadaPublica = async (req, res) => {
             `WITH totales AS (
                 SELECT pjj.jugador_id,
                        SUM(pjj.puntos_totales)::INT AS puntos,
-                       SUM(COALESCE(jsonb_array_length(pjj.desglose_json::jsonb -> 'goles'), 0))::INT AS goles
+                       SUM((SELECT COUNT(*) FROM goles g
+                             WHERE g.partido_id = pjj.partido_id AND g.jugador_id = pjj.jugador_id
+                               AND g.tipo <> 'PROPIA'))::INT AS goles
                   FROM puntos_jugadores_jornada pjj
                   JOIN jornadas jo ON jo.id = pjj.jornada_id
                  WHERE jo.competicion_id = $1 AND jo.numero_jornada <= $2

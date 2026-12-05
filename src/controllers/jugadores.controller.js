@@ -269,6 +269,149 @@ const getDetalleJugador = async (req, res) => {
     }
 };
 
+/**
+ * Estadísticas de un jugador en la temporada (modal "Estadísticas"):
+ * resumen (puntos, media, partidos, V/E/D, goles, tarjetas, destacado) y cada partido que ha jugado
+ * con su marcador, sus puntos y el desglose. Los goles salen de la tabla goles (sin contar en propia).
+ */
+const getEstadisticasJugador = async (req, res) => {
+    try {
+        const jugadorId = Number(req.body.jugador_id);
+        if (!Number.isInteger(jugadorId)) {
+            return res.status(400).json({ ok: false, message: 'Falta el jugador.' });
+        }
+
+        const { rows } = await pool.query(
+            `SELECT j.id, j.nombre, j.apellidos, j.apodo, j.posicion, j.lesionado, j.activo, j.foto_url,
+                    e.id AS equipo_id, e.nombre AS equipo, e.escudo_url
+               FROM jugadores j
+               JOIN equipos e ON e.id = j.equipo_id
+              WHERE j.id = $1`,
+            [jugadorId],
+        );
+        if (rows.length === 0) return res.status(404).json({ ok: false, message: 'El jugador no existe.' });
+        const j = rows[0];
+
+        // Un partido por fila: el equipo con el que jugó ESE partido (puede no ser el actual)
+        const { rows: partidos } = await pool.query(
+            `SELECT p.id AS partido_id, jor.id AS jornada_id, jor.numero_jornada,
+                    to_char(p.fecha_partido, 'YYYY-MM-DD"T"HH24:MI') AS fecha_local,
+                    p.tiene_acta, p.goles_local, p.goles_visitante,
+                    (p.equipo_local_id = COALESCE(pj.equipo_id, $2)) AS en_casa,
+                    el.nombre AS local_nombre, el.escudo_url AS local_escudo_url,
+                    ev.nombre AS visitante_nombre, ev.escudo_url AS visitante_escudo_url,
+                    COALESCE(pj.es_titular, false) AS titular,
+                    pjj.puntos_totales AS puntos, pjj.desglose_json AS desglose,
+                    COALESCE(jsonb_typeof(pjj.desglose_json::jsonb -> 'destacado') = 'object', false) AS destacado,
+                    (SELECT COUNT(*) FROM goles g
+                      WHERE g.partido_id = p.id AND g.jugador_id = $1 AND g.tipo <> 'PROPIA')::INT AS goles,
+                    (SELECT COUNT(*) FROM goles g
+                      WHERE g.partido_id = p.id AND g.jugador_id = $1 AND g.tipo = 'PENALTI')::INT AS penaltis,
+                    (SELECT COUNT(*) FROM goles g
+                      WHERE g.partido_id = p.id AND g.jugador_id = $1 AND g.tipo = 'PROPIA')::INT AS en_propia,
+                    (SELECT COUNT(*) FROM tarjetas t
+                      WHERE t.partido_id = p.id AND t.jugador_id = $1 AND t.tipo = 'AMARILLA')::INT AS amarillas,
+                    (SELECT COUNT(*) FROM tarjetas t
+                      WHERE t.partido_id = p.id AND t.jugador_id = $1 AND t.tipo IN ('ROJA', 'DOBLE AMARILLA'))::INT AS rojas
+               FROM puntos_jugadores_jornada pjj
+               JOIN jornadas jor ON jor.id = pjj.jornada_id
+               JOIN partidos p ON p.id = pjj.partido_id
+               LEFT JOIN partido_jugadores pj ON pj.jugador_id = pjj.jugador_id AND pj.partido_id = pjj.partido_id
+               JOIN equipos el ON el.id = p.equipo_local_id
+               JOIN equipos ev ON ev.id = p.equipo_visitante_id
+              WHERE pjj.jugador_id = $1
+              ORDER BY jor.numero_jornada DESC`,
+            [jugadorId, j.equipo_id],
+        );
+
+        const { rows: ranking } = await pool.query(
+            `SELECT posicion FROM (
+                SELECT jugador_id, RANK() OVER (ORDER BY puntos_totales_temporada DESC)::INT AS posicion
+                FROM vista_ranking_puntos WHERE puntos_totales_temporada > 0
+             ) r WHERE r.jugador_id = $1`,
+            [jugadorId],
+        );
+
+        // Escudos firmados una sola vez por equipo
+        const escudos = new Map();
+        const escudo = (archivo) => {
+            if (!archivo) return null;
+            if (!escudos.has(archivo)) escudos.set(archivo, getDownloadUrl('equipos/' + archivo).catch(() => null));
+            return escudos.get(archivo);
+        };
+
+        const lista = await Promise.all(
+            partidos.map(async (p) => {
+                const gf = p.en_casa ? p.goles_local : p.goles_visitante;
+                const gc = p.en_casa ? p.goles_visitante : p.goles_local;
+                const resultado = gf === null || gc === null ? null : gf > gc ? 'V' : gf === gc ? 'E' : 'D';
+                return {
+                    partido_id: p.partido_id,
+                    jornada_id: p.jornada_id,
+                    numero_jornada: p.numero_jornada,
+                    fecha_local: p.fecha_local,
+                    tiene_acta: p.tiene_acta,
+                    en_casa: p.en_casa,
+                    local: { nombre: p.local_nombre, escudo: await escudo(p.local_escudo_url) },
+                    visitante: { nombre: p.visitante_nombre, escudo: await escudo(p.visitante_escudo_url) },
+                    goles_local: p.goles_local,
+                    goles_visitante: p.goles_visitante,
+                    resultado,
+                    titular: p.titular,
+                    puntos: p.puntos,
+                    desglose: p.desglose,
+                    goles: p.goles,
+                    penaltis: p.penaltis,
+                    en_propia: p.en_propia,
+                    amarillas: p.amarillas,
+                    rojas: p.rojas,
+                    destacado: p.destacado,
+                };
+            }),
+        );
+
+        const suma = (campo) => lista.reduce((n, p) => n + (p[campo] ?? 0), 0);
+        const cuenta = (cond) => lista.filter(cond).length;
+        const puntosTotales = suma('puntos');
+
+        res.status(200).json({
+            ok: true,
+            data: {
+                id: j.id,
+                nombre: j.nombre,
+                apellidos: j.apellidos,
+                apodo: j.apodo,
+                posicion: j.posicion,
+                lesionado: !!j.lesionado,
+                activo: j.activo !== false,
+                foto: j.foto_url ? await getDownloadUrl('jugadores/' + j.foto_url) : null,
+                equipo: { id: j.equipo_id, nombre: j.equipo, escudo: await escudo(j.escudo_url) },
+                posicion_ranking: ranking[0]?.posicion ?? null,
+                resumen: {
+                    puntos: puntosTotales,
+                    media: lista.length ? puntosTotales / lista.length : 0,
+                    partidos: lista.length,
+                    titular: cuenta((p) => p.titular),
+                    suplente: cuenta((p) => !p.titular),
+                    ganados: cuenta((p) => p.resultado === 'V'),
+                    empatados: cuenta((p) => p.resultado === 'E'),
+                    perdidos: cuenta((p) => p.resultado === 'D'),
+                    goles: suma('goles'),
+                    penaltis: suma('penaltis'),
+                    en_propia: suma('en_propia'),
+                    amarillas: suma('amarillas'),
+                    rojas: suma('rojas'),
+                    destacado: cuenta((p) => p.destacado),
+                },
+                partidos: lista,
+            },
+        });
+    } catch (error) {
+        console.error('Error al obtener las estadísticas del jugador:', error);
+        res.status(500).json({ ok: false, message: 'Error al obtener las estadísticas del jugador' });
+    }
+};
+
 const getRanking = async (req, res) => {
     try {
         /* const query = `
@@ -609,4 +752,4 @@ const getJugadoresEquipoAdmin = async (req, res) => {
     }
 };
 
-module.exports = { crearJugador, editarJugador, eliminarJugador, getRanking, calcularPuntosJugador, getJugadores, getJugadoresPorJornada, getJugadoresEquipoAdmin, getDetalleJugador };
+module.exports = { crearJugador, editarJugador, eliminarJugador, getRanking, calcularPuntosJugador, getJugadores, getJugadoresPorJornada, getJugadoresEquipoAdmin, getDetalleJugador, getEstadisticasJugador };
